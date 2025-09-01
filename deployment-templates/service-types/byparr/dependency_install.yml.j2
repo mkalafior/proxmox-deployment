@@ -1,0 +1,154 @@
+# Byparr Dependency Installation and Setup (Simplified for VM)
+
+- name: Clean and clone Byparr repository
+  shell: |
+    # Handle potential permission issues
+    if [ -d "{{ app_dir | basename }}" ]; then
+      chmod -R u+w {{ app_dir | basename }} || true
+      rm -rf {{ app_dir | basename }}
+    fi
+    git clone {{ byparr_repo | default('https://github.com/ThePhaseless/Byparr.git') }} {{ app_dir | basename }}
+  args:
+    chdir: /opt
+  become_user: "{{ app_user }}"
+
+- name: Check out specific version if specified
+  git:
+    repo: "{{ byparr_repo | default('https://github.com/ThePhaseless/Byparr.git') }}"
+    dest: "{{ app_dir }}"
+    version: "{{ byparr_version | default('HEAD') }}"
+    force: yes
+  become_user: "{{ app_user }}"
+  when: byparr_version is defined and byparr_version != "HEAD"
+
+- name: Verify Byparr files are present
+  stat:
+    path: "{{ app_dir }}/main.py"
+  register: main_py_check
+
+- name: Fail if main.py not found
+  fail:
+    msg: "main.py not found in {{ app_dir }}. Repository clone may have failed."
+  when: not main_py_check.stat.exists
+
+- name: Check for pyproject.toml
+  stat:
+    path: "{{ app_dir }}/pyproject.toml"
+  register: pyproject_check
+
+- name: Check for requirements.txt
+  stat:
+    path: "{{ app_dir }}/requirements.txt"
+  register: requirements_check
+
+- name: Install Python dependencies using UV (pyproject.toml)
+  shell: |
+    export PATH=/usr/local/bin:$PATH
+    /usr/local/bin/uv sync
+  args:
+    chdir: "{{ app_dir }}"
+  become_user: "{{ app_user }}"
+  when: pyproject_check.stat.exists
+  register: uv_sync_result
+
+- name: Install Python dependencies using UV (requirements.txt fallback)
+  shell: |
+    export PATH=/usr/local/bin:$PATH
+    /usr/local/bin/uv pip install -r requirements.txt
+  args:
+    chdir: "{{ app_dir }}"
+  become_user: "{{ app_user }}"
+  when: not pyproject_check.stat.exists and requirements_check.stat.exists
+  register: uv_pip_result
+
+- name: Install basic dependencies if no dependency files found
+  shell: |
+    export PATH=/usr/local/bin:$PATH
+    /usr/local/bin/uv pip install fastapi uvicorn nodriver selenium
+  args:
+    chdir: "{{ app_dir }}"
+  become_user: "{{ app_user }}"
+  when: not pyproject_check.stat.exists and not requirements_check.stat.exists
+  register: uv_basic_result
+
+- name: Set proper ownership of application directory
+  file:
+    path: "{{ app_dir }}"
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    recurse: yes
+    state: directory
+
+- name: Create log directory for Byparr
+  file:
+    path: "/var/log/byparr"
+    state: directory
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: '0755'
+
+- name: Test UV installation and dependencies
+  shell: |
+    export PATH=/usr/local/bin:$PATH
+    cd {{ app_dir }}
+    /usr/local/bin/uv run --help
+  become_user: "{{ app_user }}"
+  register: uv_test_result
+  ignore_errors: true
+
+- name: Verify main.py can be imported
+  shell: |
+    export PATH=/usr/local/bin:$PATH
+    cd {{ app_dir }}
+    /usr/local/bin/uv run python -c "import sys; print('Python path:', sys.path); import main; print('main.py imported successfully')"
+  become_user: "{{ app_user }}"
+  register: import_test_result
+  ignore_errors: true
+
+- name: Display dependency installation results
+  debug:
+    msg: |
+      Byparr Dependency Installation Results (VM):
+      ==========================================
+      Repository: {{ byparr_repo | default('https://github.com/ThePhaseless/Byparr.git') }}
+      Version: {{ byparr_version | default('HEAD') }}
+      Main file exists: {{ main_py_check.stat.exists }}
+      pyproject.toml: {{ 'Found' if pyproject_check.stat.exists else 'Not found' }}
+      requirements.txt: {{ 'Found' if requirements_check.stat.exists else 'Not found' }}
+      UV sync result: {{ 'Success' if uv_sync_result is defined and not (uv_sync_result.failed | default(false)) else 'Skipped/Failed' }}
+      UV pip result: {{ 'Success' if uv_pip_result is defined and not (uv_pip_result.failed | default(false)) else 'Skipped/Failed' }}
+      UV basic result: {{ 'Success' if uv_basic_result is defined and not (uv_basic_result.failed | default(false)) else 'Skipped/Failed' }}
+      UV test: {{ 'Success' if uv_test_result is defined and not (uv_test_result.failed | default(false)) else 'Failed' }}
+      Import test: {{ 'Success' if import_test_result is defined and not (import_test_result.failed | default(false)) else 'Failed' }}
+
+- name: Fail if critical dependency installation failed
+  fail:
+    msg: "Critical dependency installation failed. UV test result: {{ uv_test_result.stderr | default('Unknown error') }}"
+  when: uv_test_result is defined and uv_test_result.failed
+
+- name: Create Byparr configuration directory
+  file:
+    path: "/etc/byparr"
+    state: directory
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: '0755'
+
+- name: Create basic Byparr configuration file
+  copy:
+    content: |
+      # Byparr Configuration (VM Environment)
+      LOG_LEVEL={{ container_env.LOG_LEVEL | default('info') }}
+      CAPTCHA_SOLVER={{ container_env.CAPTCHA_SOLVER | default('none') }}
+      HEADLESS={{ container_env.HEADLESS | default('true') }}
+      PORT={{ app_port | default('8191') }}
+      DISPLAY=:0
+    dest: "/etc/byparr/config"
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: '0644'
+
+- name: Display installation success
+  debug:
+    msg: "✅ Byparr dependencies installed successfully in {{ app_dir }} (VM environment)"
+  when: not uv_test_result.failed

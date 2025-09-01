@@ -1,0 +1,74 @@
+# Byparr Service Type Configuration (QEMU VM)
+service_type: byparr
+container_type: qemu  # Force QEMU VM deployment
+runtime_name: "Byparr (FlareSolverr Alternative) - QEMU VM"
+
+# Runtime and dependency installation are handled by separate template files
+# runtime_install.yml.j2 - handles Python, UV, Chrome, QEMU guest agent (simplified)
+# dependency_install.yml.j2 - handles Byparr clone, UV install, configuration
+
+# Template parts provided by this service type
+provides_runtime_install: true
+provides_dependency_install: true
+provides_build_tasks: false
+provides_systemd_service: true
+provides_redeploy_tasks: true
+provides_health_check: true
+
+# File exclusions for tar archive
+file_exclusions:
+  - ".git"
+  - "deployment"
+  - "deployments"
+  - "*.log"
+  - ".env"
+  - "__pycache__"
+  - "*.pyc"
+  - ".pytest_cache"
+  - "node_modules"
+  - ".uv"
+  - ".venv"
+
+# Default environment variables (simplified for VM)
+default_env:
+  TZ: "UTC"
+  LOG_LEVEL: "info"
+  CAPTCHA_SOLVER: "none"
+  HEADLESS: "true"
+  PORT: "8191"
+  PYTHONUNBUFFERED: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  DISPLAY: ":0"  # Standard VM display, no Xvfb needed
+
+# Health check endpoint
+health_check_path: "/health"
+
+# Default systemd service configuration
+systemd_service:
+  Type: simple
+  ExecStart: "/usr/local/bin/uv run main.py"
+  Restart: always
+  RestartSec: 10
+  WorkingDirectory: "{{ app_dir }}"
+
+# Byparr-specific configuration
+byparr_repo: "https://github.com/ThePhaseless/Byparr.git"
+byparr_version: "HEAD"    # Can be overridden in service-config.yml to specify commit/tag
+python_version: "3.11"   # Minimum Python version for UV compatibility
+uv_version: "latest"     # UV package manager version
+
+# Simplified browser dependencies for VM (no container workarounds)
+browser_dependencies:
+  - fonts-liberation
+  - fonts-dejavu-core
+  - fontconfig
+  - ca-certificates
+  - gnupg
+  - lsb-release
+
+# VM-specific resource defaults (higher than LXC for browser automation)
+vm_defaults:
+  cores: 4
+  memory: 4096
+  disk_size: 32
+  swap: 1024

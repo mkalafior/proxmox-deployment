@@ -19,7 +19,16 @@ proxmox_token_secret: "{{ lookup('env', 'TOKEN_SECRET') | default('') }}"
 # Default VM Configuration
 vm_storage: "{{ lookup('env', 'VM_STORAGE') | default('local-lvm') }}"
 vm_network_bridge: "{{ lookup('env', 'VM_NETWORK_BRIDGE') | default('vmbr0') }}"
-vm_os_template: "{{ lookup('env', 'VM_TEMPLATE') | default('local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst') }}"
+
+# Container type defaults (lxc for backward compatibility)
+container_type: "{{ container_type | default('lxc') }}"
+
+# Template selection based on container type
+default_lxc_template: "local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst"
+default_qemu_template: "local:iso/faime-GIT2TP5O.iso"
+
+# Dynamic template selection
+vm_os_template: "{{ lookup('env', 'VM_TEMPLATE') | default(default_qemu_template if container_type == 'qemu' else default_lxc_template) }}"
 
 # DNS Infrastructure Configuration
 dns_server: "{{ lookup('env', 'DNS_SERVER') | default('192.168.1.11') }}"

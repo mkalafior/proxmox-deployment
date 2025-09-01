@@ -21,6 +21,16 @@ def merge_template(base_template_path, service_type_dir, output_path, service_na
             service_config = yaml.safe_load(f) or {}
         print(f"  ✓ Loaded service config from {service_config_path}")
     
+    # Read the service-config.yml to get container_type
+    deployment_dir = os.path.dirname(output_path)
+    service_config_yml_path = os.path.join(deployment_dir, 'service-config.yml')
+    container_type = 'lxc'  # Default to lxc
+    if os.path.exists(service_config_yml_path):
+        with open(service_config_yml_path, 'r') as f:
+            deployment_config = yaml.safe_load(f) or {}
+            container_type = deployment_config.get('container_type', 'lxc')
+        print(f"  ✓ Detected container_type: {container_type}")
+    
     # Extract health_check_path from service type config only (if it exists)
     # Note: service-config.yml overrides happen at runtime via Ansible vars_files
     health_check_path = service_config.get('health_check_path')
@@ -128,6 +138,35 @@ def merge_template(base_template_path, service_type_dir, output_path, service_na
                     replacement = f"# SERVICE-SPECIFIC INJECTION POINT: Systemd Service{systemd_content}"
                 template_content = template_content[:start_pos] + replacement + template_content[end_pos + len(systemd_conditional_end):]
                 print(f"  ✓ Removed systemd service conditional block")
+    
+    # Handle container type conditional logic
+    container_conditional_start = "    {% if container_type == 'qemu' %}"
+    container_conditional_middle = "    {% else %}"
+    container_conditional_end = "    {% endif %}"
+    
+    if container_conditional_start in template_content:
+        start_pos = template_content.find(container_conditional_start)
+        middle_pos = template_content.find(container_conditional_middle, start_pos)
+        end_pos = template_content.find(container_conditional_end, middle_pos)
+        
+        if middle_pos != -1 and end_pos != -1:
+            # Extract QEMU and LXC content (preserve leading/trailing whitespace)
+            qemu_content = template_content[start_pos + len(container_conditional_start):middle_pos]
+            lxc_content = template_content[middle_pos + len(container_conditional_middle):end_pos]
+            
+            # Choose the appropriate content based on container_type
+            if container_type == 'qemu':
+                selected_content = qemu_content
+                print(f"  ✓ Selected QEMU container management tasks")
+            else:
+                selected_content = lxc_content
+                print(f"  ✓ Selected LXC container management tasks")
+            
+            # The content already has proper indentation from the base template, just use it as-is
+            replacement = selected_content
+            
+            # Replace the entire conditional block
+            template_content = template_content[:start_pos] + replacement + template_content[end_pos + len(container_conditional_end):]
     
     # Replace each include with the actual file content
     for include_name, include_info in includes.items():

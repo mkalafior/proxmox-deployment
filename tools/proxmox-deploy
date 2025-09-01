@@ -290,29 +290,57 @@ service_fqdn() {
   fi
 }
 
-# Helper: get VM IP via Proxmox API using node and VM_ID
+# Helper: get container type from service config
+get_container_type() {
+  local svc_dir="$1"; shift
+  local config_file="$svc_dir/service-config.yml"
+  if [[ -f "$config_file" ]]; then
+    local container_type=$(grep -E '^container_type:' "$config_file" | awk -F: '{print $2}' | xargs || true)
+    echo "${container_type:-lxc}"  # Default to lxc for backward compatibility
+  else
+    echo "lxc"
+  fi
+}
+
+# Helper: get VM IP via Proxmox API using node and VM_ID (container-type aware)
 service_ip_via_api() {
   local svc_dir="$1"; shift
   local config_file="$svc_dir/service-config.yml"
   local node="$(yaml_get_key "$config_file" "proxmox_node")"
   local vmid="$(yaml_get_key "$config_file" "vm_id")"
+  local container_type="$(get_container_type "$svc_dir")"
+  
   if [[ -z "${PROXMOX_HOST:-}" || -z "${TOKEN_ID:-}" || -z "${TOKEN_SECRET:-}" || -z "$node" || -z "$vmid" ]]; then
     echo ""; return 0
   fi
-  local url="https://${PROXMOX_HOST}:8006/api2/json/nodes/${node}/lxc/${vmid}/interfaces"
-  local resp
-  resp=$(curl -ks -H "Authorization: PVEAPIToken=${TOKEN_ID}=${TOKEN_SECRET}" "$url" 2>/dev/null || true)
-  if command -v jq >/dev/null 2>&1; then
-    echo "$resp" | jq -r '(
-      .data[]? | select(.name=="eth0") |
-      (.inet | if type=="array" then .[0] elif type=="string" then . else "" end)
-    ) // ""' | sed 's#/.*$##' | head -n1
+  
+  local url resp
+  if [[ "$container_type" == "qemu" ]]; then
+    # QEMU VM - use guest agent network interfaces
+    url="https://${PROXMOX_HOST}:8006/api2/json/nodes/${node}/qemu/${vmid}/agent/network-get-interfaces"
+    resp=$(curl -ks -H "Authorization: PVEAPIToken=${TOKEN_ID}=${TOKEN_SECRET}" "$url" 2>/dev/null || true)
+    if command -v jq >/dev/null 2>&1; then
+      echo "$resp" | jq -r '(.data.result[]? | select(.name | test("^eth0$")) | .["ip-addresses"][]? | select(.["ip-address-type"] == "ipv4") | .["ip-address"]) // ""' | head -n1
+    else
+      # Fallback parsing for QEMU guest agent response
+      echo "$resp" | grep -o '"ip-address":"[0-9.]*"' | head -n1 | sed 's/.*"ip-address":"\([^"]*\)".*/\1/'
+    fi
   else
-    echo "$resp" | grep -o '"name":"eth0"[^{]*\{[^}]*\}' | grep -o '"inet":[^\]]*' | grep -Eo '"[0-9.]+/[0-9]+"' | head -n1 | tr -d '"' | sed 's#/.*$##'
+    # LXC container - use interfaces endpoint
+    url="https://${PROXMOX_HOST}:8006/api2/json/nodes/${node}/lxc/${vmid}/interfaces"
+    resp=$(curl -ks -H "Authorization: PVEAPIToken=${TOKEN_ID}=${TOKEN_SECRET}" "$url" 2>/dev/null || true)
+    if command -v jq >/dev/null 2>&1; then
+      echo "$resp" | jq -r '(
+        .data[]? | select(.name=="eth0") |
+        (.inet | if type=="array" then .[0] elif type=="string" then . else "" end)
+      ) // ""' | sed 's#/.*$##' | head -n1
+    else
+      echo "$resp" | grep -o '"name":"eth0"[^{]*\{[^}]*\}' | grep -o '"inet":[^\]]*' | grep -Eo '"[0-9.]+/[0-9]+"' | head -n1 | tr -d '"' | sed 's#/.*$##'
+    fi
   fi
 }
 
-# Helper: get VM status via Proxmox API (running/stopped)
+# Helper: get VM status via Proxmox API (running/stopped) - container-type aware
 service_status_via_api() {
   local svc_dir="$1"; shift
   local service_config="$svc_dir/service-config.yml"
@@ -320,6 +348,8 @@ service_status_via_api() {
   # Get values from service-config.yml
   local node=""
   local vmid=""
+  local container_type="$(get_container_type "$svc_dir")"
+  
   if [[ -f "$service_config" ]]; then
     node=$(grep -E '^proxmox_node:' "$service_config" | awk -F: '{print $2}' | xargs || true)
     vmid=$(grep -E '^vm_id:' "$service_config" | awk -F: '{print $2}' | xargs || true)
@@ -329,8 +359,15 @@ service_status_via_api() {
     echo ""; return 0
   fi
   
-  local url="https://${PROXMOX_HOST}:8006/api2/json/nodes/${node}/lxc/${vmid}/status/current"
-  local resp
+  local url resp
+  if [[ "$container_type" == "qemu" ]]; then
+    # QEMU VM status endpoint
+    url="https://${PROXMOX_HOST}:8006/api2/json/nodes/${node}/qemu/${vmid}/status/current"
+  else
+    # LXC container status endpoint
+    url="https://${PROXMOX_HOST}:8006/api2/json/nodes/${node}/lxc/${vmid}/status/current"
+  fi
+  
   resp=$(curl -ks -H "Authorization: PVEAPIToken=${TOKEN_ID}=${TOKEN_SECRET}" "$url" 2>/dev/null || true)
   if command -v jq >/dev/null 2>&1; then
     echo "$resp" | jq -r '.data.status // empty'
@@ -483,7 +520,7 @@ except:
     read -p "Service hostname (optional, default: $service_name): " service_hostname
     service_hostname=${service_hostname:-$service_name}
     
-    read -p "Service type (nodejs/python/golang/rust/database/static/tor-proxy): " service_type
+    read -p "Service type (nodejs/python/golang/rust/database/static/tor-proxy/signal-api/byparr): " service_type
     service_type=$(echo "$service_type" | tr '[:upper:]' '[:lower:]')
     
     runtime_variant=""
@@ -552,9 +589,9 @@ except:
       service_type=$(grep -E '^service_type:' "$svc_dir/service-config.yml" | awk -F: '{print $2}' | xargs || true)
     fi
     
-    if [[ ! "$service_type" =~ ^(nodejs|python|golang|static|signal-api)$ ]]; then
+    if [[ ! "$service_type" =~ ^(nodejs|python|golang|static|signal-api|byparr)$ ]]; then
       echo "❌ Service type '$service_type' does not support code redeployment"
-      echo "   Supported types: nodejs, python, golang, static, signal-api"
+      echo "   Supported types: nodejs, python, golang, static, signal-api, byparr"
       exit 1
     fi
     
@@ -584,7 +621,7 @@ except:
         service_type=$(grep -E '^service_type:' "$root_dir/$svc/service-config.yml" | awk -F: '{print $2}' | xargs || true)
       fi
       
-      if [[ "$service_type" =~ ^(nodejs|python|golang|static)$ ]]; then
+      if [[ "$service_type" =~ ^(nodejs|python|golang|static|byparr)$ ]]; then
         echo ""
         echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
         echo "🔄 Redeploying: $svc ($service_type)"

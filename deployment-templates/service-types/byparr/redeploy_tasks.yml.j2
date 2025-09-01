@@ -1,0 +1,151 @@
+# Byparr Redeployment Tasks (VM Environment)
+- name: Fetch latest code from repository
+  git:
+    repo: "{{ byparr_repo | default('https://github.com/ThePhaseless/Byparr.git') }}"
+    dest: "{{ app_dir }}"
+    version: "{{ byparr_version | default('HEAD') }}"
+    force: yes
+  become_user: "{{ app_user }}"
+  register: git_result
+
+- name: Check if pyproject.toml changed
+  stat:
+    path: "{{ app_dir }}/pyproject.toml"
+    checksum_algorithm: md5
+  register: new_pyproject
+
+- name: Check if requirements.txt changed
+  stat:
+    path: "{{ app_dir }}/requirements.txt"
+    checksum_algorithm: md5
+  register: new_requirements
+
+- name: Get previous pyproject.toml checksum
+  shell: |
+    if [ -f "{{ app_dir }}/.pyproject.toml.checksum" ]; then
+      cat {{ app_dir }}/.pyproject.toml.checksum
+    else
+      echo "none"
+    fi
+  register: old_pyproject_checksum
+  changed_when: false
+
+- name: Get previous requirements.txt checksum
+  shell: |
+    if [ -f "{{ app_dir }}/.requirements.txt.checksum" ]; then
+      cat {{ app_dir }}/.requirements.txt.checksum
+    else
+      echo "none"
+    fi
+  register: old_requirements_checksum
+  changed_when: false
+
+- name: Determine if dependencies need update
+  set_fact:
+    dependencies_changed: >-
+      {{
+        git_result.changed or
+        (new_pyproject.stat.exists and new_pyproject.stat.checksum != old_pyproject_checksum.stdout) or
+        (new_requirements.stat.exists and new_requirements.stat.checksum != old_requirements_checksum.stdout) or
+        force_dependency_update | default(false)
+      }}
+
+- name: Update dependencies using UV (pyproject.toml)
+  shell: |
+    export PATH=/usr/local/bin:$PATH
+    /usr/local/bin/uv sync
+  args:
+    chdir: "{{ app_dir }}"
+  become_user: "{{ app_user }}"
+  when: dependencies_changed and new_pyproject.stat.exists
+  register: uv_sync_result
+
+- name: Update dependencies using UV (requirements.txt)
+  shell: |
+    export PATH=/usr/local/bin:$PATH
+    /usr/local/bin/uv pip install -r requirements.txt
+  args:
+    chdir: "{{ app_dir }}"
+  become_user: "{{ app_user }}"
+  when: dependencies_changed and not new_pyproject.stat.exists and new_requirements.stat.exists
+  register: uv_pip_result
+
+- name: Test UV installation after update
+  shell: |
+    export PATH=/usr/local/bin:$PATH
+    cd {{ app_dir }}
+    /usr/local/bin/uv run --help
+  become_user: "{{ app_user }}"
+  register: uv_test_result
+  when: dependencies_changed
+
+- name: Verify main.py can be imported after update
+  shell: |
+    export PATH=/usr/local/bin:$PATH
+    cd {{ app_dir }}
+    /usr/local/bin/uv run python -c "import main; print('main.py imported successfully after update')"
+  become_user: "{{ app_user }}"
+  register: import_test_result
+  when: dependencies_changed
+  ignore_errors: true
+
+- name: Check for critical import failures
+  fail:
+    msg: "Critical import failure after dependency update: {{ import_test_result.stderr }}"
+  when:
+    - dependencies_changed
+    - import_test_result is defined
+    - import_test_result.failed
+    - "'ModuleNotFoundError' in import_test_result.stderr"
+
+- name: Save pyproject.toml checksum
+  shell: echo "{{ new_pyproject.stat.checksum }}" > {{ app_dir }}/.pyproject.toml.checksum
+  when: dependencies_changed and new_pyproject.stat.exists
+
+- name: Save requirements.txt checksum
+  shell: echo "{{ new_requirements.stat.checksum }}" > {{ app_dir }}/.requirements.txt.checksum
+  when: dependencies_changed and new_requirements.stat.exists
+
+- name: Set ownership after redeployment
+  file:
+    path: "{{ app_dir }}"
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    recurse: yes
+    state: directory
+
+- name: Update Byparr configuration if needed
+  copy:
+    content: |
+      # Byparr Configuration (VM Environment - Updated: {{ ansible_date_time.iso8601 }})
+      LOG_LEVEL={{ container_env.LOG_LEVEL | default('info') }}
+      CAPTCHA_SOLVER={{ container_env.CAPTCHA_SOLVER | default('none') }}
+      HEADLESS={{ container_env.HEADLESS | default('true') }}
+      PORT={{ app_port | default('8191') }}
+      DISPLAY=:0
+    dest: "/etc/byparr/config"
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: '0644'
+  when: git_result.changed
+
+- name: Set redeployment status
+  set_fact:
+    redeployment_completed: true
+    code_updated: "{{ git_result.changed }}"
+    dependencies_updated: "{{ dependencies_changed }}"
+
+- name: Display redeployment results
+  debug:
+    msg: |
+      Byparr Redeployment Results (VM):
+      ================================
+      Repository: {{ byparr_repo | default('https://github.com/ThePhaseless/Byparr.git') }}
+      Version: {{ byparr_version | default('HEAD') }}
+      Code updated: {{ 'Yes' if git_result.changed else 'No' }}
+      Dependencies updated: {{ 'Yes' if dependencies_changed else 'No' }}
+      UV sync result: {{ 'Success' if uv_sync_result is defined and not uv_sync_result.failed else 'Skipped/Failed' }}
+      UV pip result: {{ 'Success' if uv_pip_result is defined and not uv_pip_result.failed else 'Skipped/Failed' }}
+      Import test: {{ 'Success' if import_test_result is not defined or not import_test_result.failed else 'Failed' }}
+      Environment: QEMU VM (standard browser behavior)
+      Status: {{ 'Completed successfully' if redeployment_completed else 'Failed' }}

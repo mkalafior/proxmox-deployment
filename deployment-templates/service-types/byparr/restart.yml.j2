@@ -1,0 +1,116 @@
+# Byparr Restart Tasks (VM Environment)
+
+- name: "Stop {{ service_name }} service"
+  systemd:
+    name: "{{ app_service_name }}"
+    state: stopped
+  register: service_stop_result
+  ignore_errors: true
+
+- name: "Wait for service to stop"
+  wait_for:
+    port: "{{ app_port | default('8191') }}"
+    host: "{{ ansible_default_ipv4.address }}"
+    state: stopped
+    timeout: 30
+  ignore_errors: true
+
+- name: "Check for lingering processes"
+  shell: |
+    # Kill any remaining UV or Python processes for this service
+    pkill -f "uv run main.py" || true
+    pkill -f "python.*main.py.*{{ app_dir }}" || true
+    sleep 2
+  ignore_errors: true
+
+- name: "Start {{ service_name }} service"
+  systemd:
+    name: "{{ app_service_name }}"
+    state: started
+    enabled: yes
+    daemon_reload: yes
+
+- name: "Wait for service to start"
+  wait_for:
+    port: "{{ app_port | default('8191') }}"
+    host: "{{ ansible_default_ipv4.address }}"
+    delay: 5
+    timeout: 60
+
+- name: "Verify service is running"
+  systemd:
+    name: "{{ app_service_name }}"
+  register: service_status
+
+- name: "Basic connectivity check after restart"
+  uri:
+    url: "http://{{ ansible_default_ipv4.address }}:{{ app_port | default('8191') }}/"
+    method: GET
+    timeout: 15
+    status_code: [200, 404, 405]  # Accept various responses as long as server responds
+  register: restart_connectivity_check
+  retries: 3
+  delay: 5
+  ignore_errors: true
+
+- name: "Test health endpoint after restart"
+  uri:
+    url: "http://{{ ansible_default_ipv4.address }}:{{ app_port | default('8191') }}/health"
+    method: GET
+    timeout: 10
+    status_code: [200]
+  register: restart_health_check
+  retries: 3
+  delay: 5
+  ignore_errors: true
+
+- name: "Check process status after restart"
+  shell: |
+    # Check for UV process
+    UV_PROC=$(pgrep -f "uv run main.py" || echo "none")
+    # Check for Python process
+    PY_PROC=$(pgrep -f "python.*main.py" || echo "none")
+    echo "UV Process: $UV_PROC"
+    echo "Python Process: $PY_PROC"
+  register: process_check
+  ignore_errors: true
+
+- name: "Get recent service logs"
+  shell: journalctl -u {{ app_service_name }} --no-pager -n 5
+  register: recent_logs
+  ignore_errors: true
+
+- name: "Display restart results"
+  debug:
+    msg: |
+      Byparr Restart Results (VM):
+      ===========================
+      Service stopped: {{ 'Success' if not service_stop_result.failed else 'Failed' }}
+      Service started: {{ 'Success' if service_status.status.ActiveState == 'active' else 'Failed' }}
+      Port accessible: {{ 'Yes' if not restart_connectivity_check.failed else 'No' }}
+      Health endpoint: {{ 'Available' if not restart_health_check.failed else 'Not available' }}
+      Service status: {{ service_status.status.ActiveState | default('unknown') }}
+      Environment: QEMU VM
+      
+      Process Status:
+      {{ process_check.stdout }}
+      
+      Recent Logs:
+      {{ recent_logs.stdout }}
+
+- name: "Restart successful"
+  debug:
+    msg: "✅ Byparr VM service restarted successfully"
+  when: 
+    - service_status.status.ActiveState == "active"
+    - not restart_connectivity_check.failed
+
+- name: "Restart failed - trigger alert"
+  fail:
+    msg: |
+      Byparr VM restart failed:
+      - Service state: {{ service_status.status.ActiveState | default('unknown') }}
+      - Port accessible: {{ 'No' if restart_connectivity_check.failed else 'Yes' }}
+      - Health check: {{ 'Failed' if restart_health_check.failed else 'Passed' }}
+  when: 
+    - service_status.status.ActiveState != "active" or restart_connectivity_check.failed

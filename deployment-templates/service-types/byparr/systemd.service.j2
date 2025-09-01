@@ -1,0 +1,42 @@
+[Unit]
+Description={{ service_name }} Byparr (FlareSolverr Alternative) - QEMU VM
+After=network.target qemu-guest-agent.service
+Wants=qemu-guest-agent.service
+
+[Service]
+Type=simple
+User={{ app_user }}
+Group={{ app_user }}
+WorkingDirectory={{ app_dir }}
+ExecStart=/usr/local/bin/uv run main.py
+Restart=always
+RestartSec=10
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=TZ={{ container_env.TZ | default('UTC') }}
+Environment=LOG_LEVEL={{ container_env.LOG_LEVEL | default('info') }}
+Environment=CAPTCHA_SOLVER={{ container_env.CAPTCHA_SOLVER | default('none') }}
+Environment=HEADLESS={{ container_env.HEADLESS | default('true') }}
+{% if app_port is defined %}
+Environment=PORT={{ app_port }}
+{% endif %}
+# Standard VM display - no Xvfb needed
+Environment=DISPLAY=:0
+Environment=CHROME_BIN=/usr/bin/google-chrome
+
+# Security settings
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={{ app_dir }}
+ReadWritePaths=/var/log/byparr
+ReadWritePaths=/tmp
+
+# Resource limits
+MemoryMax=2G
+CPUQuota=200%
+
+[Install]
+WantedBy=multi-user.target

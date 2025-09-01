@@ -27,7 +27,7 @@ TEMPLATES_BASE="${TEMPLATES_ROOT}/deployment-templates"
 TARGET_PROJECT_ROOT="${PROJECT_ROOT_OVERRIDE:-${TEMPLATES_ROOT}}"
 
 # Available service types
-AVAILABLE_TYPES=(nodejs python golang database static tor-proxy signal-api)
+AVAILABLE_TYPES=(nodejs python golang database static tor-proxy signal-api byparr)
 
 # Default values
 DEFAULT_VM_CORES=2
@@ -50,6 +50,7 @@ show_help() {
     echo "Service Options:"
     echo "  --runtime RT    Runtime variant (nodejs: node|bun, database: postgresql|mysql|redis)"
     echo "  --main-file F   Main application file (default varies by type)"
+    echo "  --container-type TYPE  Container type: lxc|qemu (auto-detected for byparr)"
     echo ""
     echo "VM Options:"
     echo "  --vm-id ID      VM ID (auto-selected if not specified)"
@@ -84,6 +85,7 @@ APP_USER="$DEFAULT_APP_USER"
 APP_SUBDOMAIN=""
 SERVICE_HOSTNAME=""
 APP_MAIN_FILE=""
+CONTAINER_TYPE=""
 FORCE_OVERWRITE=false
 
 while [[ $# -gt 0 ]]; do
@@ -100,6 +102,7 @@ while [[ $# -gt 0 ]]; do
         --subdomain) APP_SUBDOMAIN="$2"; shift 2 ;;
         --hostname) SERVICE_HOSTNAME="$2"; shift 2 ;;
         --main-file) APP_MAIN_FILE="$2"; shift 2 ;;
+        --container-type) CONTAINER_TYPE="$2"; shift 2 ;;
         --force) FORCE_OVERWRITE=true; shift ;;
         --help) show_help; exit 0 ;;
         -*) log_error "Unknown option: $1"; show_help; exit 1 ;;
@@ -177,6 +180,34 @@ if [[ ! " ${AVAILABLE_TYPES[*]} " =~ " ${SERVICE_TYPE} " ]]; then
     log_error "Invalid service type: $SERVICE_TYPE"
     log_error "Available types: ${AVAILABLE_TYPES[*]}"
     exit 1
+fi
+
+# Auto-detect and validate container type
+if [[ -z "$CONTAINER_TYPE" ]]; then
+    # Auto-detect container type based on service type
+    if [[ "$SERVICE_TYPE" == "byparr" ]]; then
+        CONTAINER_TYPE="qemu"
+        log_info "Auto-detected container type: qemu (required for byparr)"
+    else
+        CONTAINER_TYPE="lxc"
+        log_info "Auto-detected container type: lxc (default)"
+    fi
+else
+    # Validate provided container type
+    if [[ ! "$CONTAINER_TYPE" =~ ^(lxc|qemu)$ ]]; then
+        log_error "Invalid container type: $CONTAINER_TYPE"
+        log_error "Available types: lxc, qemu"
+        exit 1
+    fi
+    
+    # Guard against incompatible combinations
+    if [[ "$SERVICE_TYPE" == "byparr" && "$CONTAINER_TYPE" == "lxc" ]]; then
+        log_error "Byparr service type requires QEMU VM (container_type: qemu)"
+        log_error "LXC containers are not supported for byparr due to browser automation complexity"
+        exit 1
+    fi
+    
+    log_info "Using specified container type: $CONTAINER_TYPE"
 fi
 
 # Validate port is numeric
@@ -330,6 +361,7 @@ create_deployment_config() {
 ---
 service_name: "$SERVICE_NAME"
 service_type: "$SERVICE_TYPE"
+container_type: "$CONTAINER_TYPE"
 service_hostname: "$SERVICE_HOSTNAME"
 app_subdomain: "$APP_SUBDOMAIN"
 vm_name: "$SERVICE_NAME"
@@ -350,7 +382,29 @@ app_main_file: "${APP_MAIN_FILE:-index.js}"
 local_app_path: "../../services/$SERVICE_NAME"
 proxmox_node: "$PROXMOX_NODE"
 runtime_variant: "${RUNTIME_VARIANT:-}"
+container_type: "$CONTAINER_TYPE"
 EOF
+
+        # Read template values from global config
+        GLOBAL_CONFIG_PATH="$DEPLOYMENT_DIR/../global-config.yml"
+        if [[ -f "$GLOBAL_CONFIG_PATH" ]]; then
+            if [[ "$CONTAINER_TYPE" == "qemu" ]]; then
+                # Extract QEMU template from global config
+                QEMU_TEMPLATE=$(grep "default_qemu_template:" "$GLOBAL_CONFIG_PATH" | sed 's/.*: *"\([^"]*\)".*/\1/')
+                echo "vm_os_template: \"$QEMU_TEMPLATE\"" >> "$temp_vars_file"
+            else
+                # Extract LXC template from global config
+                LXC_TEMPLATE=$(grep "default_lxc_template:" "$GLOBAL_CONFIG_PATH" | sed 's/.*: *"\([^"]*\)".*/\1/')
+                echo "vm_os_template: \"$LXC_TEMPLATE\"" >> "$temp_vars_file"
+            fi
+        else
+            # Fallback to hardcoded values if global config not found
+            if [[ "$CONTAINER_TYPE" == "qemu" ]]; then
+                echo "vm_os_template: \"local:iso/faime-GIT2TP5O.iso\"" >> "$temp_vars_file"
+            else
+                echo "vm_os_template: \"local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst\"" >> "$temp_vars_file"
+            fi
+        fi
 
         # Use Ansible to render the template
         ansible localhost -m template \

@@ -108,13 +108,18 @@
           Network: {{ vm_network_bridge }}
           Tags: {{ (container_tags + ([project_tag] if project_tag != '' else [])) | join(',') }}
 
-    # CONTAINER MANAGEMENT - Use shared tasks to eliminate duplication
+    # CONTAINER MANAGEMENT - Use container-type-aware tasks
     - name: Set container tags for creation
       set_fact:
         container_tags_combined: "{{ (container_tags + ([project_tag] if project_tag != '' else [])) | join(',') }}"
 
-    - name: Execute container management tasks (creation, startup, IP discovery)
+    {% if container_type == 'qemu' %}
+    - name: Execute QEMU VM management tasks (creation, startup, IP discovery)
+      include_tasks: templates/qemu_management_tasks.yml
+    {% else %}
+    - name: Execute LXC container management tasks (creation, startup, IP discovery)
       include_tasks: templates/container_management_tasks.yml
+    {% endif %}
 
     # Note: We no longer persist IPs locally; use DNS/Proxmox API via CLI
 

@@ -1,0 +1,44 @@
+---
+# Iteration tasks for QEMU VM IP discovery with progressive backoff using guest agent
+- name: Pause before QEMU VM IP discovery ({{ wait_seconds }}s)
+  pause:
+    seconds: "{{ wait_seconds }}"
+  when: (container_ip | default('')) == ''
+
+- name: Get QEMU VM network interfaces via guest agent
+  uri:
+    url: "https://{{ proxmox_host }}:8006/api2/json/nodes/{{ proxmox_node }}/qemu/{{ vm_id }}/agent/network-get-interfaces"
+    method: GET
+    headers:
+      Authorization: "PVEAPIToken={{ proxmox_token_id }}={{ proxmox_token_secret }}"
+    validate_certs: "{{ proxmox_api_validate_certs }}"
+    timeout: 30
+    return_content: yes
+    status_code: [200, 401, 403, 500, 501]
+  register: vm_interfaces_result
+  failed_when: false
+  when: (container_ip | default('')) == '' and (proxmox_token_id != '' and proxmox_token_secret != '')
+
+- name: Set VM IP from guest agent interfaces if available
+  set_fact:
+    container_ip: "{{ vm_interfaces_result.json.data.result | selectattr('name', 'match', '^eth0$') | map(attribute='ip-addresses') | first | selectattr('ip-address-type', 'equalto', 'ipv4') | map(attribute='ip-address') | first }}"
+  when:
+    - (container_ip | default('')) == ''
+    - vm_interfaces_result is defined
+    - vm_interfaces_result.status == 200
+    - vm_interfaces_result.json is defined
+    - vm_interfaces_result.json.data is defined
+    - vm_interfaces_result.json.data.result is defined
+    - (vm_interfaces_result.json.data.result | selectattr('name', 'match', '^eth0$') | list | length) > 0
+
+- name: Debug QEMU guest agent response
+  debug:
+    msg: |
+      QEMU Guest Agent IP Discovery (attempt with {{ wait_seconds }}s delay):
+      - API Status: {{ vm_interfaces_result.status | default('no response') }}
+      - Guest Agent Available: {{ 'Yes' if vm_interfaces_result.status == 200 else 'No' }}
+      - IP Found: {{ container_ip | default('not found') }}
+      {% if vm_interfaces_result.status != 200 %}
+      - Error: {{ vm_interfaces_result.json.errors | default('Guest agent not ready') if vm_interfaces_result.json is defined else 'API call failed' }}
+      {% endif %}
+  when: (container_ip | default('')) == '' and vm_interfaces_result is defined
