@@ -19,9 +19,10 @@
   failed_when: false
   when: (container_ip | default('')) == '' and (proxmox_token_id != '' and proxmox_token_secret != '')
 
-- name: Set VM IP from guest agent interfaces if available
+- name: Set VM IP from guest agent interfaces if available (try eth0)
   set_fact:
     container_ip: "{{ vm_interfaces_result.json.data.result | selectattr('name', 'match', '^eth0$') | map(attribute='ip-addresses') | first | selectattr('ip-address-type', 'equalto', 'ipv4') | map(attribute='ip-address') | first }}"
+    ip_discovery_method: "Method 1: eth0 interface"
   when:
     - (container_ip | default('')) == ''
     - vm_interfaces_result is defined
@@ -30,15 +31,94 @@
     - vm_interfaces_result.json.data is defined
     - vm_interfaces_result.json.data.result is defined
     - (vm_interfaces_result.json.data.result | selectattr('name', 'match', '^eth0$') | list | length) > 0
+  failed_when: false
 
-- name: Debug QEMU guest agent response
+- name: Set VM IP from guest agent interfaces if available (try ens18 - common Proxmox interface)
+  shell: |
+    echo '{{ vm_interfaces_result.json | to_json }}' | jq -r '.data.result[] | select(.name == "ens18") | .["ip-addresses"][]? | select(.["ip-address-type"] == "ipv4") | .["ip-address"]' 2>/dev/null || echo ""
+  register: ens18_ip_result
+  when:
+    - (container_ip | default('')) == ''
+    - vm_interfaces_result is defined
+    - vm_interfaces_result.status == 200
+    - vm_interfaces_result.json is defined
+  failed_when: false
+
+- name: Set container IP from ens18 result
+  set_fact:
+    container_ip: "{{ ens18_ip_result.stdout.strip() }}"
+    ip_discovery_method: "Method 2: ens18 interface"
+  when:
+    - (container_ip | default('')) == ''
+    - ens18_ip_result is defined
+    - ens18_ip_result.stdout is defined
+    - ens18_ip_result.stdout.strip() != ''
+  failed_when: false
+
+- name: Set VM IP from guest agent interfaces if available (try any non-loopback interface)
+  set_fact:
+    container_ip: "{{ vm_interfaces_result.json.data.result | rejectattr('name', 'match', '^lo$') | selectattr('ip-addresses', 'defined') | map(attribute='ip-addresses') | first | selectattr('ip-address-type', 'equalto', 'ipv4') | selectattr('ip-address', 'match', '^(?!127\\.).*') | map(attribute='ip-address') | first }}"
+    ip_discovery_method: "Method 3: any non-loopback interface"
+  when:
+    - (container_ip | default('')) == ''
+    - vm_interfaces_result is defined
+    - vm_interfaces_result.status == 200
+    - vm_interfaces_result.json is defined
+    - vm_interfaces_result.json.data is defined
+    - vm_interfaces_result.json.data.result is defined
+    - (vm_interfaces_result.json.data.result | rejectattr('name', 'match', '^lo$') | selectattr('ip-addresses', 'defined') | list | length) > 0
+  failed_when: false
+
+- name: Extract IP using Python-style approach (most reliable)
+  set_fact:
+    container_ip: >-
+      {%- for interface in vm_interfaces_result.json.data.result -%}
+        {%- if interface.name != 'lo' and interface['ip-addresses'] is defined -%}
+          {%- for ip_addr in interface['ip-addresses'] -%}
+            {%- if ip_addr['ip-address-type'] == 'ipv4' and not ip_addr['ip-address'].startswith('127.') -%}
+              {{ ip_addr['ip-address'] }}
+              {%- break -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- break -%}
+        {%- endif -%}
+      {%- endfor -%}
+    ip_discovery_method: "Method 4: Python-style loop"
+  when:
+    - (container_ip | default('')) == ''
+    - vm_interfaces_result is defined
+    - vm_interfaces_result.status == 200
+    - vm_interfaces_result.json is defined
+    - vm_interfaces_result.json.data is defined
+    - vm_interfaces_result.json.data.result is defined
+  failed_when: false
+
+- name: Simple direct extraction (based on current API response)
+  set_fact:
+    container_ip: "{{ vm_interfaces_result.json.data.result[1]['ip-addresses'][0]['ip-address'] }}"
+    ip_discovery_method: "Method 5: direct array access"
+  when:
+    - (container_ip | default('')) == ''
+    - vm_interfaces_result is defined
+    - vm_interfaces_result.status == 200
+    - vm_interfaces_result.json is defined
+    - vm_interfaces_result.json.data is defined
+    - vm_interfaces_result.json.data.result is defined
+    - vm_interfaces_result.json.data.result | length > 1
+    - vm_interfaces_result.json.data.result[1]['ip-addresses'] is defined
+    - vm_interfaces_result.json.data.result[1]['ip-addresses'] | length > 0
+    - vm_interfaces_result.json.data.result[1]['ip-addresses'][0]['ip-address-type'] == 'ipv4'
+  failed_when: false
+
+
+
+- name: Log successful IP discovery
   debug:
     msg: |
-      QEMU Guest Agent IP Discovery (attempt with {{ wait_seconds }}s delay):
-      - API Status: {{ vm_interfaces_result.status | default('no response') }}
-      - Guest Agent Available: {{ 'Yes' if vm_interfaces_result.status == 200 else 'No' }}
-      - IP Found: {{ container_ip | default('not found') }}
-      {% if vm_interfaces_result.status != 200 %}
-      - Error: {{ vm_interfaces_result.json.errors | default('Guest agent not ready') if vm_interfaces_result.json is defined else 'API call failed' }}
-      {% endif %}
-  when: (container_ip | default('')) == '' and vm_interfaces_result is defined
+      ✅ IP DISCOVERY SUCCESS!
+      ==========================================
+      - VM ID: {{ vm_id }}
+      - Discovered IP: {{ container_ip }}
+      - Method Used: {{ ip_discovery_method | default('Unknown method') }}
+      - Wait Time: {{ wait_seconds | default('N/A') }}s
+  when: (container_ip | default('')) != ''

@@ -37,7 +37,7 @@
     curl -k -X POST \
       -H "Authorization: PVEAPIToken={{ proxmox_token_id }}={{ proxmox_token_secret }}" \
       -H "Content-Type: application/x-www-form-urlencoded" \
-      -d "vmid={{ vm_id }}&name={{ vm_name }}&memory={{ vm_memory }}&cores={{ vm_cores }}&sockets=1&numa=0&cpu=host&ostype=l26&scsihw=virtio-scsi-single&agent=1&kvm=1&scsi0={{ vm_storage }}:{{ vm_disk_size }}%2Ciothread%3Don&net0=virtio%2Cbridge%3D{{ vm_network_bridge }}%2Cfirewall%3D1&ide2={{ vm_os_template }}%2Cmedia%3Dcdrom&audio0=none&tablet=0&start=1&tags={{ container_tags_combined | urlencode }}" \
+      -d "vmid={{ vm_id }}&name={{ vm_name }}&memory={{ vm_memory }}&cores={{ vm_cores }}&sockets=1&numa=0&cpu=host&ostype=l26&scsihw=virtio-scsi-single&agent=1&kvm=1&scsi0={{ vm_storage }}:{{ vm_disk_size }}%2Ciothread%3Don&net0=virtio%2Cbridge%3D{{ vm_network_bridge }}%2Cfirewall%3D1&ide2={{ vm_os_template }}%2Cmedia%3Dcdrom&tablet=0&start=1&tags={{ container_tags_combined | urlencode }}" \
       "https://{{ proxmox_host }}:8006/api2/json/nodes/{{ proxmox_node }}/qemu"
   register: proxmox_vm
   failed_when: false
@@ -203,10 +203,57 @@
   failed_when: false
   when: container_ip is not defined or (container_ip | default('')) == ''
 
+- name: Make final API call to get network interfaces for debugging
+  uri:
+    url: "https://{{ proxmox_host }}:8006/api2/json/nodes/{{ proxmox_node }}/qemu/{{ vm_id }}/agent/network-get-interfaces"
+    method: GET
+    headers:
+      Authorization: "PVEAPIToken={{ proxmox_token_id }}={{ proxmox_token_secret }}"
+    validate_certs: "{{ proxmox_api_validate_certs }}"
+    timeout: 30
+    return_content: yes
+    status_code: [200, 401, 403, 500, 501]
+  register: final_network_result
+  failed_when: false
+  when: 
+    - container_ip is not defined or (container_ip | default('')) == ''
+    - (proxmox_token_id != '' and proxmox_token_secret != '')
+
 - name: Debug final IP discovery attempt for QEMU VM
   debug:
     msg: |
-      Final IP discovery attempt for {{ service_name }} (VM {{ vm_id }}):
+      🚨 FINAL IP DISCOVERY DEBUG for {{ service_name }} (VM {{ vm_id }}):
+      ==========================================
+      
+      API Call Results:
+      - Status Code: {{ final_network_result.status | default('N/A') }}
+      - Response Available: {{ 'Yes' if final_network_result is defined else 'No' }}
+      - JSON Data Available: {{ 'Yes' if final_network_result.json is defined else 'No' }}
+      
+      {% if final_network_result is defined and final_network_result.status == 200 %}
+      🔍 COMPLETE API RESPONSE:
+      {{ final_network_result.json | to_nice_json }}
+      
+      📊 INTERFACE ANALYSIS:
+      {% if final_network_result.json.data.result is defined %}
+      - Total Interfaces: {{ final_network_result.json.data.result | length }}
+      {% for interface in final_network_result.json.data.result %}
+      
+      Interface {{ loop.index }}: {{ interface.name }}
+      - Hardware Address: {{ interface['hardware-address'] | default('N/A') }}
+      - IP Addresses Count: {{ interface['ip-addresses'] | length if interface['ip-addresses'] is defined else 0 }}
+      {% if interface['ip-addresses'] is defined %}
+      {% for ip in interface['ip-addresses'] %}
+      - IP {{ loop.index }}: {{ ip['ip-address'] }} ({{ ip['ip-address-type'] }})
+      {% endfor %}
+      {% endif %}
+      {% endfor %}
+      {% endif %}
+      {% else %}
+      ❌ API CALL FAILED:
+      - Status: {{ final_network_result.status | default('No response') }}
+      - Error: {{ final_network_result.json.errors | default('Unknown error') if final_network_result.json is defined else 'API call failed' }}
+      {% endif %}
       
       ⚠️  IP discovery via QEMU guest agent failed. This may be due to:
       - VM still booting up (guest agent not ready)
@@ -223,7 +270,6 @@
       🔧 Alternative: SSH directly to VM if you know the IP
   when: 
     - container_ip is not defined or (container_ip | default('')) == ''
-    - vm_status_result is defined
 
 - name: Fail deployment if IP discovery failed
   fail:

@@ -3,9 +3,22 @@ service_type: byparr
 container_type: qemu  # Force QEMU VM deployment
 runtime_name: "Byparr (FlareSolverr Alternative) - QEMU VM"
 
+# Optimized for faime-CXRRXBGT.iso prebuilt Debian image
+# Image includes: python3 python3-pip python3-venv python3-full curl wget git build-essential
+# ca-certificates gnupg lsb-release fonts-liberation fonts-dejavu-core fontconfig qemu-guest-agent systemd
+# Default user: debian, password: CXRRXBGT
+
+# Configuration optimized for console-only Debian VM:
+# - Uses Chromium instead of Google Chrome
+# - Uses Xvfb virtual display (no Xorg/desktop environment needed)
+# - Includes xauth, x11-utils, scrot for display management
+# - Uses tini as init system
+# - Configures UV with UV_LINK_MODE=copy
+# - Perfect for headless browser automation
+
 # Runtime and dependency installation are handled by separate template files
-# runtime_install.yml.j2 - handles Python, UV, Chrome, QEMU guest agent (simplified)
-# dependency_install.yml.j2 - handles Byparr clone, UV install, configuration
+# runtime_install.yml.j2 - handles Chromium, display tools, user setup (optimized for prebuilt image)
+# dependency_install.yml.j2 - handles Byparr clone, UV install, chromedriver symlink
 
 # Template parts provided by this service type
 provides_runtime_install: true
@@ -40,8 +53,8 @@ default_env:
   PYTHONDONTWRITEBYTECODE: "1"
   DISPLAY: ":0"  # Standard VM display, no Xvfb needed
 
-# Health check endpoint
-health_check_path: "/health"
+# Health check endpoint (Byparr uses FlareSolverr-compatible API)
+health_check_path: "/v1"
 
 # Default systemd service configuration
 systemd_service:
@@ -57,8 +70,14 @@ byparr_version: "HEAD"    # Can be overridden in service-config.yml to specify c
 python_version: "3.11"   # Minimum Python version for UV compatibility
 uv_version: "latest"     # UV package manager version
 
-# Simplified browser dependencies for VM (no container workarounds)
+# Browser and display dependencies (matching Dockerfile)
 browser_dependencies:
+  - chromium
+  - chromium-driver
+  - xauth
+  - xvfb
+  - scrot
+  - tini
   - fonts-liberation
   - fonts-dejavu-core
   - fontconfig

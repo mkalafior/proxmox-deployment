@@ -443,16 +443,15 @@ EOF
         done
     fi
     
-    # Copy base templates (fallback only)
+    # Copy base templates (always update when regenerating)
     local base_templates_dir="$TEMPLATES_BASE/base/templates"
     if [[ -d "$base_templates_dir" ]]; then
         find "$base_templates_dir" -name "*.j2" -o -name "*.yml" | while read -r template; do
             local template_name=$(basename "$template")
             local target="$DEPLOYMENT_DIR/templates/$template_name"
-            if [[ ! -f "$target" ]]; then
-                cp "$template" "$target"
-                log_info "  ✓ Base template: $template_name"
-            fi
+            # Always copy base templates to ensure they're up to date
+            cp "$template" "$target"
+            log_info "  ✓ Base template: $template_name"
         done
     fi
     
@@ -616,11 +615,89 @@ set -euo pipefail
 source "$(dirname "$0")/load-env.sh"
 load_all_env
 
-# Run Ansible playbook from project root (where ansible.cfg is located)
-echo "🚀 Deploying service..."
+# Get service configuration
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SERVICE_NAME="$(basename "$SCRIPT_DIR")"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+# Extract VM configuration from service-config.yml
+if [[ -f "$SCRIPT_DIR/service-config.yml" ]]; then
+    VM_ID=$(grep "^vm_id:" "$SCRIPT_DIR/service-config.yml" | awk '{print $2}' | tr -d '"' || echo "")
+    PROXMOX_NODE=$(grep "^proxmox_node:" "$SCRIPT_DIR/service-config.yml" | awk '{print $2}' | tr -d '"' || echo "")
+    CONTAINER_TYPE=$(grep "^container_type:" "$SCRIPT_DIR/service-config.yml" | awk '{print $2}' | tr -d '"' || echo "lxc")
+    
+    # Use global config fallback for node if not specified
+    if [[ -z "$PROXMOX_NODE" && -f "$PROJECT_ROOT/deployments/global-config.yml" ]]; then
+        PROXMOX_NODE=$(grep "^proxmox_node:" "$PROJECT_ROOT/deployments/global-config.yml" | awk '{print $2}' | tr -d '"' || echo "pve")
+    fi
+    
+    # Check if VM/Container already exists
+    if [[ -n "$VM_ID" && -n "$PROXMOX_NODE" && -n "$PROXMOX_HOST" && -n "$TOKEN_ID" && -n "$TOKEN_SECRET" ]]; then
+        echo "🔍 Checking if VM/Container $VM_ID exists on node $PROXMOX_NODE..."
+        
+        # Determine API endpoint based on container type
+        if [[ "$CONTAINER_TYPE" == "qemu" ]]; then
+            API_ENDPOINT="qemu"
+            CONTAINER_NAME="VM"
+        else
+            API_ENDPOINT="lxc"
+            CONTAINER_NAME="Container"
+        fi
+        
+        # Check if VM/Container exists
+        HTTP_STATUS=$(curl -k -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: PVEAPIToken=${TOKEN_ID}=${TOKEN_SECRET}" \
+            "https://${PROXMOX_HOST}:8006/api2/json/nodes/${PROXMOX_NODE}/${API_ENDPOINT}/${VM_ID}/status/current" 2>/dev/null || echo "000")
+        
+        if [[ "$HTTP_STATUS" == "200" ]]; then
+            echo "⚠️  $CONTAINER_NAME $VM_ID already exists on node $PROXMOX_NODE!"
+            echo ""
+            echo "Options:"
+            echo "1. Remove existing $CONTAINER_NAME and continue deployment"
+            echo "2. Cancel deployment"
+            echo ""
+            read -p "Do you want to remove the existing $CONTAINER_NAME? (y/N): " -n 1 -r
+            echo ""
+            
+            if [[ $REPLY =~ ^[Yy]$ ]]; then
+                echo "🗑️  Removing existing $CONTAINER_NAME $VM_ID..."
+                
+                # Stop the VM/Container first
+                echo "⏹️  Stopping $CONTAINER_NAME..."
+                curl -k -s -X POST \
+                    -H "Authorization: PVEAPIToken=${TOKEN_ID}=${TOKEN_SECRET}" \
+                    "https://${PROXMOX_HOST}:8006/api2/json/nodes/${PROXMOX_NODE}/${API_ENDPOINT}/${VM_ID}/status/stop" >/dev/null 2>&1 || true
+                
+                # Wait a moment for shutdown
+                sleep 3
+                
+                # Delete the VM/Container
+                echo "🗑️  Deleting $CONTAINER_NAME..."
+                DELETE_RESULT=$(curl -k -s -X DELETE \
+                    -H "Authorization: PVEAPIToken=${TOKEN_ID}=${TOKEN_SECRET}" \
+                    "https://${PROXMOX_HOST}:8006/api2/json/nodes/${PROXMOX_NODE}/${API_ENDPOINT}/${VM_ID}" 2>/dev/null || echo "")
+                
+                if [[ -n "$DELETE_RESULT" ]]; then
+                    echo "✅ $CONTAINER_NAME $VM_ID removed successfully"
+                else
+                    echo "⚠️  Failed to remove $CONTAINER_NAME - continuing anyway..."
+                fi
+                echo ""
+            else
+                echo "❌ Deployment cancelled by user"
+                exit 1
+            fi
+        elif [[ "$HTTP_STATUS" == "404" ]]; then
+            echo "✅ $CONTAINER_NAME $VM_ID does not exist - proceeding with deployment"
+        else
+            echo "⚠️  Could not check $CONTAINER_NAME status (HTTP $HTTP_STATUS) - proceeding anyway..."
+        fi
+        echo ""
+    fi
+fi
+
+# Run Ansible playbook from project root (where ansible.cfg is located)
+echo "🚀 Deploying service..."
 cd "$PROJECT_ROOT"
 ansible-playbook -i localhost, "deployments/${SERVICE_NAME}/deploy.yml"
 EOF

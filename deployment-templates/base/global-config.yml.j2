@@ -25,7 +25,7 @@ container_type: "{{ container_type | default('lxc') }}"
 
 # Template selection based on container type
 default_lxc_template: "local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst"
-default_qemu_template: "local:iso/faime-GIT2TP5O.iso"
+default_qemu_template: "local:iso/faime-CXRRXBGT.iso"
 
 # Dynamic template selection
 vm_os_template: "{{ lookup('env', 'VM_TEMPLATE') | default(default_qemu_template if container_type == 'qemu' else default_lxc_template) }}"

@@ -44,6 +44,7 @@
 - name: Install Python dependencies using UV (pyproject.toml)
   shell: |
     export PATH=/usr/local/bin:$PATH
+    export UV_LINK_MODE=copy
     /usr/local/bin/uv sync
   args:
     chdir: "{{ app_dir }}"
@@ -70,6 +71,16 @@
   become_user: "{{ app_user }}"
   when: not pyproject_check.stat.exists and not requirements_check.stat.exists
   register: uv_basic_result
+
+- name: Fix chromedriver symlink for SeleniumBase (matching Dockerfile)
+  shell: |
+    cd {{ app_dir }}/.venv/lib/*/site-packages/seleniumbase/drivers 2>/dev/null || true
+    if [ -d "$(pwd)" ]; then
+      rm -f uc_driver
+      ln -s /usr/bin/chromedriver uc_driver
+    fi
+  become_user: "{{ app_user }}"
+  ignore_errors: true
 
 - name: Set proper ownership of application directory
   file:

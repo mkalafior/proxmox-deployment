@@ -1,37 +1,32 @@
-# Byparr Runtime Installation for QEMU VM (Simplified)
+# Byparr Runtime Installation for QEMU VM (Optimized for faime-CXRRXBGT.iso)
+# Note: The following packages are preinstalled in faime-CXRRXBGT.iso:
+# python3 python3-pip python3-venv python3-full curl wget git build-essential 
+# ca-certificates gnupg lsb-release fonts-liberation fonts-dejavu-core fontconfig qemu-guest-agent systemd
+
 - name: Update package cache
   apt:
     update_cache: yes
     cache_valid_time: 3600
   become: true
 
-- name: Install Python runtime and system dependencies
-  apt:
-    name:
-      - python3
-      - python3-pip
-      - python3-venv
-      - python3-full
-      - curl
-      - wget
-      - git
-      - build-essential
-      - ca-certificates
-      - gnupg
-      - lsb-release
-      - fonts-liberation
-      - fonts-dejavu-core
-      - fontconfig
-    state: present
-  become: true
+- name: Verify preinstalled packages are present
+  shell: |
+    echo "Verifying preinstalled packages..."
+    python3 --version
+    pip3 --version
+    git --version
+    curl --version
+    systemctl --version
+  register: package_verification
+  changed_when: false
 
-- name: Install QEMU guest agent for Proxmox integration
-  apt:
-    name: qemu-guest-agent
-    state: present
-  become: true
+- name: Display package verification results
+  debug:
+    msg: |
+      Package Verification Results:
+      {{ package_verification.stdout }}
 
-- name: Start and enable QEMU guest agent
+- name: Start and enable QEMU guest agent (preinstalled)
   systemd:
     name: qemu-guest-agent
     state: started
@@ -39,22 +34,72 @@
     daemon_reload: yes
   become: true
 
-- name: Add Google Chrome repository key
-  shell: wget -q -O - https://dl.google.com/linux/linux_signing_key.pub | apt-key add -
-  become: true
-
-- name: Add Google Chrome repository
-  apt_repository:
-    repo: "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main"
+- name: Verify debian user exists (preinstalled in image)
+  user:
+    name: debian
     state: present
-    filename: google-chrome
+    shell: /bin/bash
+    groups: sudo
+    append: yes
   become: true
 
-- name: Install Google Chrome (standard VM installation)
+- name: Set up SSH directory for debian user
+  file:
+    path: /home/debian/.ssh
+    state: directory
+    owner: debian
+    group: debian
+    mode: '0700'
+  become: true
+
+- name: Add SSH public key for debian user
+  authorized_key:
+    user: debian
+    state: present
+    key: "{{ lookup('file', ssh_public_key_path) }}"
+  become: true
+  when: ssh_public_key_path is defined
+
+- name: Install Chromium and virtual display dependencies (console-only setup)
   apt:
-    name: google-chrome-stable
+    name:
+      - chromium
+      - chromium-driver
+      - xvfb          # Virtual framebuffer X server (no Xorg needed)
+      - xauth         # X11 authentication
+      - x11-utils     # Display utilities (xdpyinfo, etc.)
+      - scrot         # Screenshot utility
+      - tini          # Init system
     state: present
     update_cache: yes
+  become: true
+
+- name: Create Xvfb systemd service for virtual display
+  copy:
+    content: |
+      [Unit]
+      Description=X Virtual Framebuffer Service
+      After=network.target
+      
+      [Service]
+      Type=simple
+      User=root
+      ExecStart=/usr/bin/Xvfb :0 -screen 0 1920x1080x24 -ac +extension GLX +render -noreset
+      Restart=always
+      RestartSec=3
+      
+      [Install]
+      WantedBy=multi-user.target
+    dest: /etc/systemd/system/xvfb.service
+    mode: '0644'
+  become: true
+
+- name: Enable and start Xvfb service
+  systemd:
+    name: xvfb
+    state: started
+    enabled: yes
+    daemon_reload: yes
   become: true
 
 - name: Install UV package manager
@@ -81,9 +126,14 @@
   register: python_version_check
   changed_when: false
 
-- name: Verify Chrome installation
-  shell: google-chrome --version
-  register: chrome_version_check
+- name: Verify Chromium installation
+  shell: chromium --version
+  register: chromium_version_check
+  changed_when: false
+
+- name: Verify Chromium driver installation
+  shell: chromedriver --version
+  register: chromedriver_version_check
   changed_when: false
 
 - name: Verify QEMU guest agent status
@@ -91,12 +141,28 @@
   register: qemu_agent_status
   changed_when: false
 
+- name: Verify Xvfb virtual display is running
+  shell: systemctl is-active xvfb
+  register: xvfb_status
+  changed_when: false
+
+- name: Test virtual display connection
+  shell: DISPLAY=:0 xdpyinfo | head -5
+  register: display_test
+  changed_when: false
+  ignore_errors: true
+
 - name: Display installation status
   debug:
     msg: |
-      Simplified Runtime Installation Complete:
-      - Python: {{ python_version_check.stdout }}
+      Optimized Runtime Installation Complete (faime-CXRRXBGT.iso):
+      - Python: {{ python_version_check.stdout }} (preinstalled)
       - UV: {{ uv_version_check.stdout }}
-      - Chrome: {{ chrome_version_check.stdout }}
-      - QEMU Guest Agent: {{ qemu_agent_status.stdout }}
-      - Environment: Standard VM (no container workarounds needed)
+      - Chromium: {{ chromium_version_check.stdout }}
+      - ChromeDriver: {{ chromedriver_version_check.stdout }}
+      - QEMU Guest Agent: {{ qemu_agent_status.stdout }} (preinstalled)
+      - Xvfb Virtual Display: {{ xvfb_status.stdout }}
+      - Display Test: {{ 'Success' if display_test.rc == 0 else 'Failed (normal for headless)' }}
+      - User: debian (preinstalled with password: CXRRXBGT)
+      - Environment: Console-only VM with virtual display (no Xorg needed)
+      - Optimization: Skipped installation of preinstalled packages

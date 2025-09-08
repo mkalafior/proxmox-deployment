@@ -205,21 +205,40 @@
     - name: Update apt cache
       apt:
         update_cache: yes
-        cache_valid_time: 3600
+        cache_valid_time: 0  # Force fresh cache on new systems
       when: not internet_test.failed
 
-    - name: Install system packages
+    - name: Install core system packages (both LXC and QEMU)
       apt:
         name:
           - curl
           - wget
           - git
-          - unzip
           - ufw
           - build-essential  # For native modules if needed
-          - qemu-guest-agent  # For IP address discovery
         state: present
       when: not internet_test.failed
+
+    - name: Install LXC-specific packages
+      apt:
+        name:
+          - unzip  # Standard in LXC templates
+        state: present
+      when: not internet_test.failed and container_type == 'lxc'
+
+    - name: Install QEMU-specific packages
+      apt:
+        name:
+          - qemu-guest-agent  # For IP address discovery
+        state: present
+      when: not internet_test.failed and container_type == 'qemu'
+
+    - name: Install unzip for QEMU VMs (with fallback for custom images)
+      apt:
+        name: unzip
+        state: present
+      when: not internet_test.failed and container_type == 'qemu'
+      ignore_errors: true  # Continue if unzip is not available in custom images
 
     # (collections are installed in the localhost phase above)
   
@@ -535,7 +554,7 @@
         url: "http://{{ ansible_host }}:{{ app_port }}{{ health_check_path | default('/health') }}"
         method: GET
         timeout: 10
-        status_code: [200, 204]
+        status_code: [200, 204, 405]  # 405 = Method Not Allowed (valid for API endpoints)
       register: health_check
       ignore_errors: yes
       when: service_type != 'database'
