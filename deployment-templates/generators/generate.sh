@@ -24,7 +24,7 @@ log_service() { echo -e "${CYAN}[SERVICE]${NC} $1"; }
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEMPLATES_ROOT="${TEMPLATES_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TEMPLATES_BASE="${TEMPLATES_ROOT}/deployment-templates"
-TARGET_PROJECT_ROOT="${PROJECT_ROOT_OVERRIDE:-${TEMPLATES_ROOT}}"
+TARGET_PROJECT_ROOT="${PROJECT_ROOT_OVERRIDE:-$(pwd)}"
 
 # Available service types
 AVAILABLE_TYPES=(nodejs python golang database static tor-proxy signal-api byparr)
