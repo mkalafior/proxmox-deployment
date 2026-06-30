@@ -67,8 +67,14 @@ Install the global templates and CLI once, then use them from any project withou
 
 ### Prerequisites
 - git, bash, curl
-- j2cli (Jinja2 command-line tool) - automatically installed during setup
-- Ansible (for deployment) - automatically installed during setup
+- OpenSSH client tools, openssl, sha256sum, python3, jq
+- j2cli (Jinja2 command-line tool)
+- Ansible, including ansible-playbook and ansible-vault
+
+The installer checks for required commands before making changes and prints
+package-manager-specific install hints when something is missing. It does not
+install dependencies automatically because package names and privilege models
+differ across Linux distributions and macOS.
 
 ### One-Command Installation (Recommended)
 

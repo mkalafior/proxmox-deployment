@@ -15,7 +15,12 @@ NC='\033[0m' # No Color
 # Configuration
 TARGET_DIR="${1:-$HOME/.proxmox-deploy/templates}"
 BIN_DIR="${2:-$HOME/.local/bin}"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+if [[ "$SCRIPT_PATH" == */* ]]; then
+    SCRIPT_DIR="$(cd "${SCRIPT_PATH%/*}" && pwd)"
+else
+    SCRIPT_DIR="$(pwd)"
+fi
 COMPLETION_SCRIPT="$SCRIPT_DIR/pxdcli-completion.bash"
 
 print_header() {
@@ -46,6 +51,7 @@ print_step() {
 INSTALL_COMPLETION=true
 INSTALL_TEMPLATES=true
 FORCE_REINSTALL=false
+SKIP_DEPENDENCY_CHECK=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -61,6 +67,10 @@ while [[ $# -gt 0 ]]; do
             FORCE_REINSTALL=true
             shift
             ;;
+        --skip-dependency-check)
+            SKIP_DEPENDENCY_CHECK=true
+            shift
+            ;;
         --help|-h)
             echo "pxdcli Installation Script"
             echo ""
@@ -70,6 +80,8 @@ while [[ $# -gt 0 ]]; do
             echo "  --no-completion    Skip bash completion installation"
             echo "  --no-templates     Skip global templates installation"
             echo "  --force           Force reinstallation"
+            echo "  --skip-dependency-check"
+            echo "                    Install even if runtime dependencies are missing"
             echo "  --help, -h        Show this help message"
             echo ""
             echo "Arguments:"
@@ -100,6 +112,117 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+detect_package_manager() {
+    if command -v apt-get >/dev/null 2>&1; then
+        echo "apt"
+    elif command -v dnf >/dev/null 2>&1; then
+        echo "dnf"
+    elif command -v yum >/dev/null 2>&1; then
+        echo "yum"
+    elif command -v pacman >/dev/null 2>&1; then
+        echo "pacman"
+    elif command -v apk >/dev/null 2>&1; then
+        echo "apk"
+    elif command -v zypper >/dev/null 2>&1; then
+        echo "zypper"
+    elif command -v brew >/dev/null 2>&1; then
+        echo "brew"
+    else
+        echo "unknown"
+    fi
+}
+
+print_dependency_install_hint() {
+    local package_manager
+    package_manager="$(detect_package_manager)"
+
+    print_info "Install the missing commands with your system package manager, then rerun this installer."
+    case "$package_manager" in
+        apt)
+            echo "  sudo apt-get update"
+            echo "  sudo apt-get install -y git bash curl openssh-client openssl coreutils python3 ansible jq j2cli"
+            ;;
+        dnf)
+            echo "  sudo dnf install -y git bash curl openssh-clients openssl coreutils python3 ansible jq python3-j2cli"
+            ;;
+        yum)
+            echo "  sudo yum install -y git bash curl openssh-clients openssl coreutils python3 ansible jq python3-j2cli"
+            ;;
+        pacman)
+            echo "  sudo pacman -S --needed git bash curl openssh openssl coreutils python ansible jq python-j2cli"
+            ;;
+        apk)
+            echo "  sudo apk add git bash curl openssh-client openssl coreutils python3 ansible jq py3-j2cli"
+            ;;
+        zypper)
+            echo "  sudo zypper install git bash curl openssh openssl coreutils python3 ansible jq python3-j2cli"
+            ;;
+        brew)
+            echo "  brew install git bash curl openssl coreutils ansible jq j2cli"
+            ;;
+        *)
+            echo "  Required commands: git bash curl ssh ssh-keygen openssl sha256sum python3 ansible ansible-playbook ansible-vault j2 jq"
+            ;;
+    esac
+
+    echo ""
+    print_info "The installer checks commands instead of installing packages automatically because package names and privilege models differ across operating systems."
+}
+
+check_dependencies() {
+    if [[ "$SKIP_DEPENDENCY_CHECK" == "true" ]]; then
+        print_warning "Skipping dependency check (--skip-dependency-check specified)"
+        echo ""
+        return 0
+    fi
+
+    if [[ "$INSTALL_TEMPLATES" != "true" ]]; then
+        print_info "Skipping runtime dependency check (--no-templates specified)"
+        echo ""
+        return 0
+    fi
+
+    print_step "Preflight: Checking Required Dependencies"
+    echo ""
+
+    local missing=()
+    local required_commands=(
+        git
+        bash
+        curl
+        ssh
+        ssh-keygen
+        openssl
+        sha256sum
+        python3
+        ansible
+        ansible-playbook
+        ansible-vault
+        j2
+        jq
+    )
+
+    for cmd in "${required_commands[@]}"; do
+        if command -v "$cmd" >/dev/null 2>&1; then
+            echo "  ✓ $cmd"
+        else
+            echo "  ✗ $cmd"
+            missing+=("$cmd")
+        fi
+    done
+
+    echo ""
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        print_error "Missing required dependencies: ${missing[*]}"
+        echo ""
+        print_dependency_install_hint
+        exit 1
+    fi
+
+    print_success "All required dependencies are installed"
+    echo ""
+}
+
 # Main installation header
 echo ""
 print_header "🚀 pxdcli Installation Script"
@@ -112,6 +235,8 @@ if [[ "$INSTALL_COMPLETION" == "true" ]]; then
     echo "  • Bash completion for enhanced productivity"
 fi
 echo ""
+
+check_dependencies
 
 # Step 1: Install Global Templates and CLI
 if [[ "$INSTALL_TEMPLATES" == "true" ]]; then
