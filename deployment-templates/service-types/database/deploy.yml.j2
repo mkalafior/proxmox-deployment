@@ -469,6 +469,14 @@
         var: custom_script_result.stdout_lines
       when: hostvars['localhost']['local_custom_script'].stat.exists
 
+    - name: Prevent Proxmox from managing DNS configuration
+      file:
+        path: /etc/.pve-ignore.resolv.conf
+        state: touch
+        mode: '0644'
+        owner: root
+        group: root
+
     - name: Configure container DNS to use our DNS server
       copy:
         dest: /etc/resolv.conf

@@ -377,6 +377,14 @@
         seconds: 5
       when: service_type != 'database'
 
+    - name: Prevent Proxmox from managing DNS configuration
+      file:
+        path: /etc/.pve-ignore.resolv.conf
+        state: touch
+        mode: '0644'
+        owner: root
+        group: root
+
     - name: Configure container DNS to use our DNS server
       copy:
         dest: /etc/resolv.conf
